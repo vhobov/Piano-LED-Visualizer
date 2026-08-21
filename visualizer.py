@@ -225,8 +225,14 @@ class VisualizerApp:
                     logger.debug(f"menu.update() tick skipped: {e}")
                 self._last_menu_tick = now
 
-        # State-based refresh logic
-        if self.state_manager.should_refresh_screen():
+        # State-based refresh logic. Skip while the screensaver is up -
+        # screensaver_tick() (called every iteration by check_screensaver())
+        # owns the display in that case, and menu.show() would otherwise
+        # overwrite its render, causing a flicker between the two screens
+        # once per should_refresh_screen() tick (see e1f84aa, which made
+        # screensaver_tick() non-blocking and let the main loop reach this
+        # code during sleep for the first time).
+        if not getattr(menu, "screensaver_is_running", False) and self.state_manager.should_refresh_screen():
             if elapsed_time > self.screen_hold_time:
                 menu.show()
 
