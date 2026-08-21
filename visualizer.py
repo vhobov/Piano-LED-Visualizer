@@ -8,7 +8,7 @@ import time
 
 from lib.argument_parser import ArgumentParser
 from lib.component_initializer import ComponentInitializer
-from lib.functions import fastColorWipe, screensaver, \
+from lib.functions import fastColorWipe, screensaver_tick, \
     manage_idle_animation, stop_animations
 from lib.gpio_handler import GPIOHandler
 from lib.led_effects_processor import LEDEffectsProcessor
@@ -179,16 +179,19 @@ class VisualizerApp:
 
     def check_screensaver(self, midiports, menu, current_time=None):
         ci = self.ci
-        
-        # Stop screensaver during active use
-        if self.state_manager.is_active_use() and menu.screensaver_is_running:
-            menu.screensaver_is_running = False
-            menu.show()
+
+        # Already asleep - keep ticking non-blockingly. screensaver_tick()
+        # itself decides when to wake (MIDI activity, active use, or KEY2)
+        # and does the full wake-up teardown, so this also correctly covers
+        # sessions started from lib/menulcd.py (System Info), which has no
+        # state_manager of its own.
+        if menu.screensaver_is_running:
+            screensaver_tick(menu, midiports, ci.saving, ci.ledstrip, ci.ledsettings, self.state_manager)
             return
-        
+
         # Check if screensaver should start using state manager
         if self.state_manager.should_run_screensaver(menu):
-            screensaver(menu, midiports, ci.saving, ci.ledstrip, ci.ledsettings, self.state_manager)
+            screensaver_tick(menu, midiports, ci.saving, ci.ledstrip, ci.ledsettings, self.state_manager)
 
     def check_activity_backlight(self, ledstrip, ledsettings, midiports, current_time):
         now = current_time

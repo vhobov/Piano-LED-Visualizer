@@ -364,170 +364,204 @@ def manage_idle_animation(ledstrip, ledsettings, menu, midiports, state_manager=
     time.sleep(1)
 
 
-def screensaver(menu, midiports, saving, ledstrip, ledsettings, state_manager=None):
-    last_cpu_average = 0
+class ScreensaverTickState:
+    """Per-sleep-session state for screensaver_tick(), replacing the local
+    variables that used to live inside screensaver()'s own `while True`.
+    Stored as menu._screensaver_ticker so both call sites (visualizer.py's
+    main loop and menulcd.py's "System Info" entry point) share the same
+    session state instead of each starting their own blocking loop."""
 
-    KEY2 = 20
-    GPIO.setup(KEY2, GPIO.IN, GPIO.PUD_UP)
+    def __init__(self, menu, midiports, state_manager):
+        self.last_cpu_average = 0
 
-    # Use state manager to determine initial delay
-    if state_manager and state_manager.is_idle():
-        delay = 1.0  # 1Hz in IDLE state
-    else:
-        delay = 0.2  # 5Hz in NORMAL state for smooth animations
-    
-    interval = 3 / float(delay)
-    i = 0
-    cpu_history = [None] * int(interval)
-    cpu_chart = [0] * 28
-    cpu_average = 0
+        self.KEY2 = 20
+        GPIO.setup(self.KEY2, GPIO.IN, GPIO.PUD_UP)
 
-    upload = 0
-    download = 0
-    upload_start = 0
-    download_start = 0
-    local_ip = 0
-
-    # RAM/temp/disk barely change tick-to-tick (unlike the per-tick CPU chart),
-    # so refresh them on a slower cadence instead of every 0.2-1s tick
-    STATS_REFRESH_INTERVAL = 5.0
-    last_stats_refresh = 0.0
-    ram_usage = 0
-    temp = 0
-    card_space = 0
-
-    if menu.screensaver_settings["local_ip"] == "1":
-        local_ip = get_ip_address()
-
-    try:
-        midiports.inport.poll()
-    except Exception as e:
-        menu.render_message("Error while getting ports", "", 2000, level="error")
-        logger.warning("Error while getting ports " + str(e))
-
-    while True:
-        manage_idle_animation(ledstrip, ledsettings, menu, midiports, state_manager)
-
-        # Update state manager in screensaver loop
-        if state_manager:
-            state_manager.update_state(midiports, menu)
-        
-        # Adjust delay based on state
-        if state_manager:
-            if state_manager.is_idle():
-                new_delay = 1.0  # 1Hz in IDLE
-            else:
-                new_delay = 0.2  # 5Hz in NORMAL
-            
-            # If delay changed, recalculate interval and reset cpu_history
-            if abs(new_delay - delay) > 0.01:
-                delay = new_delay
-                interval = 3 / float(delay)
-                cpu_history = [None] * int(interval)
-                cpu_average = 0
-                i = 0
-        elif (time.perf_counter() - saving.start_time) > 3600 and delay < 0.5 and menu.screensaver_is_running is False:
-            # Fallback: old behavior if no state manager
-            delay = 0.9
-            interval = 5 / float(delay)
-            cpu_history = [None] * int(interval)
-            cpu_average = 0
-            i = 0
-
-        if int(menu.screen_off_delay) > 0 and ((time.perf_counter() - saving.start_time) > (int(menu.screen_off_delay) * 60)):
-            menu.screen_status = 0
-            GPIO.output(24, 0)
-
-        menu.screensaver_is_running = True
-
-        hour = datetime.datetime.now().strftime("%H:%M:%S")
-        date = datetime.datetime.now().strftime("%d-%m-%Y")
-        cpu_usage = psutil.cpu_percent()
-        cpu_history[i] = cpu_usage
-        cpu_chart.append(cpu_chart.pop(0))
-        cpu_chart[27] = cpu_usage
-
-        if i >= (int(interval) - 1):
-            i = 0
-            try:
-                cpu_average = sum(cpu_history) / (float(len(cpu_history) + 1))
-                last_cpu_average = cpu_average
-            except:
-                cpu_average = last_cpu_average
-
-        refresh_stats = (time.perf_counter() - last_stats_refresh) >= STATS_REFRESH_INTERVAL
-
-        if menu.screensaver_settings["ram"] == "1":
-            if refresh_stats:
-                ram_usage = psutil.virtual_memory()[2]
+        # Use state manager to determine initial delay
+        if state_manager and state_manager.is_idle():
+            self.delay = 1.0  # 1Hz in IDLE state
         else:
-            ram_usage = 0
+            self.delay = 0.2  # 5Hz in NORMAL state for smooth animations
 
-        if menu.screensaver_settings["temp"] == "1":
-            if refresh_stats:
-                try:
-                    temp = find_between(str(psutil.sensors_temperatures()["cpu_thermal"]), "current=", ",")
-                except:
-                    temp = 0
-                temp = round(float(temp), 1)
-        else:
-            temp = 0
+        self.interval = 3 / float(self.delay)
+        self.i = 0
+        self.cpu_history = [None] * int(self.interval)
+        self.cpu_chart = [0] * 28
+        self.cpu_average = 0
 
-        if menu.screensaver_settings["network_usage"] == "1":
-            upload_end = psutil.net_io_counters().bytes_sent
-            download_end = psutil.net_io_counters().bytes_recv
+        self.upload = 0
+        self.download = 0
+        self.upload_start = 0
+        self.download_start = 0
+        self.local_ip = 0
 
-            if upload_start:
-                upload = upload_end - upload_start
-                upload = upload * (1 / delay)
-                upload = upload / 1000000
-                upload = round(upload, 2)
+        # RAM/temp/disk barely change tick-to-tick (unlike the per-tick CPU chart),
+        # so refresh them on a slower cadence instead of every 0.2-1s tick
+        self.STATS_REFRESH_INTERVAL = 5.0
+        self.last_stats_refresh = 0.0
+        self.ram_usage = 0
+        self.temp = 0
+        self.card_space = 0
 
-            if download_start:
-                download = download_end - download_start
-                download = download * (1 / delay)
-                download = download / 1000000
-                download = round(download, 2)
+        # Render immediately on the first tick of a session.
+        self.next_tick_time = time.perf_counter()
 
-            upload_start = upload_end
-            download_start = download_end
-        else:
-            upload = 0
-            download = 0
-        if menu.screensaver_settings["sd_card_space"] == "1":
-            if refresh_stats:
-                card_space = psutil.disk_usage('/')
-        else:
-            card_space = 0
+        if menu.screensaver_settings["local_ip"] == "1":
+            self.local_ip = get_ip_address()
 
-        if refresh_stats:
-            last_stats_refresh = time.perf_counter()
-
-        menu.render_screensaver(hour, date, cpu_usage, round(cpu_average, 1), ram_usage, temp, cpu_chart, upload,
-                                download, card_space, local_ip)
-        time.sleep(delay)
-        i += 1
         try:
-            # Exit screensaver if MIDI activity or state changed to active use
-            if len(midiports.midi_queue) != 0 or (state_manager and state_manager.is_active_use()):
-                menu.screensaver_is_running = False
-                saving.start_time = time.perf_counter()
-                menu.screen_status = 1
-                GPIO.output(24, 1)
-                midiports.reconnect_ports()
-                midiports.last_activity = time.time()
-                menu.show()
-                break
+            midiports.inport.poll()
+        except Exception as e:
+            menu.render_message("Error while getting ports", "", 2000, level="error")
+            logger.warning("Error while getting ports " + str(e))
+
+
+def screensaver_tick(menu, midiports, saving, ledstrip, ledsettings, state_manager=None):
+    """One non-blocking step of the screensaver.
+
+    Replaces the old screensaver(), which ran its own blocking `while True`
+    and starved the main loop for as long as the screensaver was up - only
+    KEY2 was polled directly inside that loop, so every other button (and
+    gpio_handler.process_gpio_keys() in general) was inert while asleep.
+    Call this every main-loop iteration instead of blocking on it; it
+    returns True on the call where the sleep session ends.
+    """
+    ticker = getattr(menu, "_screensaver_ticker", None)
+    if ticker is None:
+        ticker = ScreensaverTickState(menu, midiports, state_manager)
+        menu._screensaver_ticker = ticker
+
+    # Exit checks run on every call, never throttled by ticker.delay, so a
+    # button press or MIDI activity wakes the device at main-loop
+    # granularity instead of waiting for the screensaver's own render tick.
+    woke = False
+    via_key2 = False
+    try:
+        if len(midiports.midi_queue) != 0 or (state_manager and state_manager.is_active_use()):
+            woke = True
+    except Exception:
+        pass
+    if not woke and GPIO.input(ticker.KEY2) == 0:
+        woke = True
+        via_key2 = True
+
+    if woke:
+        menu.screensaver_is_running = False
+        saving.start_time = time.perf_counter()
+        menu.screen_status = 1
+        GPIO.output(24, 1)
+        # connectall() (not the plain reconnect_ports()) so the active
+        # Setup's extra_connections get re-asserted too, not just the
+        # input/play ports.
+        midiports.connectall()
+        if not via_key2:
+            midiports.last_activity = time.time()
+        menu.show()
+        menu._screensaver_ticker = None
+        return True
+
+    if time.perf_counter() < ticker.next_tick_time:
+        return False
+    ticker.next_tick_time = time.perf_counter() + ticker.delay
+
+    # Adjust delay based on state
+    if state_manager:
+        state_manager.update_state(midiports, menu)
+
+        if state_manager.is_idle():
+            new_delay = 1.0  # 1Hz in IDLE
+        else:
+            new_delay = 0.2  # 5Hz in NORMAL
+
+        # If delay changed, recalculate interval and reset cpu_history
+        if abs(new_delay - ticker.delay) > 0.01:
+            ticker.delay = new_delay
+            ticker.interval = 3 / float(ticker.delay)
+            ticker.cpu_history = [None] * int(ticker.interval)
+            ticker.cpu_average = 0
+            ticker.i = 0
+    elif (time.perf_counter() - saving.start_time) > 3600 and ticker.delay < 0.5 and menu.screensaver_is_running is False:
+        # Fallback: old behavior if no state manager
+        ticker.delay = 0.9
+        ticker.interval = 5 / float(ticker.delay)
+        ticker.cpu_history = [None] * int(ticker.interval)
+        ticker.cpu_average = 0
+        ticker.i = 0
+
+    if int(menu.screen_off_delay) > 0 and ((time.perf_counter() - saving.start_time) > (int(menu.screen_off_delay) * 60)):
+        menu.screen_status = 0
+        GPIO.output(24, 0)
+
+    menu.screensaver_is_running = True
+
+    hour = datetime.datetime.now().strftime("%H:%M:%S")
+    date = datetime.datetime.now().strftime("%d-%m-%Y")
+    cpu_usage = psutil.cpu_percent()
+    ticker.cpu_history[ticker.i] = cpu_usage
+    ticker.cpu_chart.append(ticker.cpu_chart.pop(0))
+    ticker.cpu_chart[27] = cpu_usage
+
+    if ticker.i >= (int(ticker.interval) - 1):
+        ticker.i = 0
+        try:
+            ticker.cpu_average = sum(ticker.cpu_history) / (float(len(ticker.cpu_history) + 1))
+            ticker.last_cpu_average = ticker.cpu_average
         except:
-            pass
-        if GPIO.input(KEY2) == 0:
-            menu.screensaver_is_running = False
-            saving.start_time = time.perf_counter()
-            menu.screen_status = 1
-            GPIO.output(24, 1)
-            midiports.reconnect_ports()
-            menu.show()
-            break
+            ticker.cpu_average = ticker.last_cpu_average
+
+    refresh_stats = (time.perf_counter() - ticker.last_stats_refresh) >= ticker.STATS_REFRESH_INTERVAL
+
+    if menu.screensaver_settings["ram"] == "1":
+        if refresh_stats:
+            ticker.ram_usage = psutil.virtual_memory()[2]
+    else:
+        ticker.ram_usage = 0
+
+    if menu.screensaver_settings["temp"] == "1":
+        if refresh_stats:
+            try:
+                ticker.temp = find_between(str(psutil.sensors_temperatures()["cpu_thermal"]), "current=", ",")
+            except:
+                ticker.temp = 0
+            ticker.temp = round(float(ticker.temp), 1)
+    else:
+        ticker.temp = 0
+
+    if menu.screensaver_settings["network_usage"] == "1":
+        upload_end = psutil.net_io_counters().bytes_sent
+        download_end = psutil.net_io_counters().bytes_recv
+
+        if ticker.upload_start:
+            ticker.upload = upload_end - ticker.upload_start
+            ticker.upload = ticker.upload * (1 / ticker.delay)
+            ticker.upload = ticker.upload / 1000000
+            ticker.upload = round(ticker.upload, 2)
+
+        if ticker.download_start:
+            ticker.download = download_end - ticker.download_start
+            ticker.download = ticker.download * (1 / ticker.delay)
+            ticker.download = ticker.download / 1000000
+            ticker.download = round(ticker.download, 2)
+
+        ticker.upload_start = upload_end
+        ticker.download_start = download_end
+    else:
+        ticker.upload = 0
+        ticker.download = 0
+
+    if menu.screensaver_settings["sd_card_space"] == "1":
+        if refresh_stats:
+            ticker.card_space = psutil.disk_usage('/')
+    else:
+        ticker.card_space = 0
+
+    if refresh_stats:
+        ticker.last_stats_refresh = time.perf_counter()
+
+    menu.render_screensaver(hour, date, cpu_usage, round(ticker.cpu_average, 1), ticker.ram_usage, ticker.temp,
+                            ticker.cpu_chart, ticker.upload, ticker.download, ticker.card_space, ticker.local_ip)
+    ticker.i += 1
+    return False
 
 
 # Get note position on the strip

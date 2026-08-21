@@ -1758,7 +1758,7 @@ class MenuLCD:
 
         if location == "Other_Settings":
             if choice == "System Info":
-                screensaver(self, self.midiports, self.saving, self.ledstrip, self.ledsettings)
+                screensaver_tick(self, self.midiports, self.saving, self.ledstrip, self.ledsettings)
 
         if location == "Cycle_colors":
             choice = 1 if choice == "Enable" else 0
