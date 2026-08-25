@@ -1873,30 +1873,23 @@ function get_ports() {
             // Update old dropdowns if they exist
             if (document.getElementById('active_input') != null) {
                 const active_input_select = document.getElementById('active_input');
-                const secondary_input_select = document.getElementById('secondary_input');
                 const playback_select = document.getElementById('playback_input');
                 const length = active_input_select.options.length;
                 for (let i = length - 1; i >= 0; i--) {
                     active_input_select.options[i] = null;
-                    secondary_input_select.options[i] = null;
                     playback_select.options[i] = null;
                 }
                 response["ports_list"].forEach(function (item, index) {
                     const opt = document.createElement('option');
-                    const opt2 = document.createElement('option');
                     const opt3 = document.createElement('option');
                     opt.appendChild(document.createTextNode(item));
-                    opt2.appendChild(document.createTextNode(item));
                     opt3.appendChild(document.createTextNode(item));
                     opt.value = item;
-                    opt2.value = item;
                     opt3.value = item;
                     active_input_select.appendChild(opt);
-                    secondary_input_select.appendChild(opt2);
                     playback_select.appendChild(opt3);
                 });
                 active_input_select.value = response["input_port"];
-                secondary_input_select.value = response["secondary_input_port"];
                 playback_select.value = response["play_port"];
             }
             

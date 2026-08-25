@@ -23,19 +23,28 @@ def get_next_setup(setups_sorted_by_priority: List[Dict], current_id: Optional[i
 
 
 class PortSetupManager:
-    """Manage saved MIDI port setups (named bundles of input/secondary/playback
-    ports + whether to auto-connect them), so the whole bundle can be applied at
-    once from the web UI or cycled through with a physical button.
+    """Manage saved MIDI port setups (named bundles of input/playback ports +
+    arbitrary ALSA connections to auto-connect), so the whole bundle can be
+    applied at once from the web UI or cycled through with a physical button.
 
     Schema:
         port_setups(id INTEGER PK, priority INTEGER UNIQUE, name TEXT,
                     input_port TEXT, secondary_input_port TEXT, play_port TEXT,
                     auto_connect INTEGER, extra_connections TEXT)
 
+    secondary_input_port is DEPRECATED: it backed the old "primary + secondary
+    input" model, superseded by the single-input + Setup/extra_connections
+    model (see Docs/analysis/architecture_decision_single_input.md). The
+    column is kept - not dropped - purely for backward-compatible reads of
+    rows written by older releases (DROP COLUMN needs SQLite >=3.35 or a
+    rebuild, an unnecessary risk for on-device SQLite files); no code other
+    than the one-time migration (lib/port_setup_migration.py) reads it, and
+    _row_to_dict() no longer surfaces it.
+
     extra_connections is a JSON-encoded list of {source_client, source_port,
     dest_client, dest_port} dicts - arbitrary manual ALSA connections (drawn on
     the Ports page's raw connection matrix) captured at save time, restored
-    alongside the input/secondary/playback ports when the setup is applied.
+    alongside the input/playback ports when the setup is applied.
     """
 
     def __init__(self, db_path: str = "port_setups.db"):
@@ -92,6 +101,9 @@ class PortSetupManager:
 
     @staticmethod
     def _row_to_dict(row) -> Dict:
+        # row[4] (secondary_input_port) is intentionally not surfaced here -
+        # deprecated, see the class docstring. Only the one-time migration
+        # (lib/port_setup_migration.py) reads that column, directly via SQL.
         try:
             extra_connections = json.loads(row[7]) if row[7] else []
         except (ValueError, TypeError):
@@ -101,11 +113,29 @@ class PortSetupManager:
             "priority": row[1],
             "name": row[2],
             "input_port": row[3],
-            "secondary_input_port": row[4],
             "play_port": row[5],
             "auto_connect": bool(row[6]),
             "extra_connections": extra_connections,
         }
+
+    def _list_setups_with_legacy_secondary(self) -> List[Dict]:
+        """Internal-only: like list_setups(), but each dict also carries the
+        deprecated secondary_input_port column value. Used exclusively by the
+        one-time migration (lib/port_setup_migration.py) - no other caller
+        should read this column."""
+        with self._lock, self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT id, priority, name, input_port, secondary_input_port, play_port, auto_connect, "
+                "extra_connections FROM port_setups ORDER BY priority ASC"
+            )
+            rows = cur.fetchall()
+        setups = []
+        for row in rows:
+            d = self._row_to_dict(row)
+            d["secondary_input_port"] = row[4]
+            setups.append(d)
+        return setups
 
     def list_setups(self) -> List[Dict]:
         with self._lock, self._connect() as conn:
@@ -142,11 +172,10 @@ class PortSetupManager:
         return priority
 
     def create_setup(self, name: str, priority, input_port: str,
-                      secondary_input_port: str = "default", play_port: str = None,
+                      play_port: str = None,
                       auto_connect: bool = False, extra_connections: Optional[List[Dict]] = None) -> Dict:
         priority = self._validate(name, priority, input_port, play_port)
         name = str(name).strip()
-        secondary_input_port = secondary_input_port or "default"
         extra_connections_json = json.dumps(extra_connections or [])
 
         with self._lock, self._connect() as conn:
@@ -157,7 +186,7 @@ class PortSetupManager:
             cur.execute(
                 "INSERT INTO port_setups(priority, name, input_port, secondary_input_port, play_port, "
                 "auto_connect, extra_connections) VALUES(?,?,?,?,?,?,?)",
-                (priority, name, input_port, secondary_input_port, play_port, int(bool(auto_connect)),
+                (priority, name, input_port, "default", play_port, int(bool(auto_connect)),
                  extra_connections_json)
             )
             conn.commit()
@@ -166,11 +195,10 @@ class PortSetupManager:
         return self.get_setup(setup_id)
 
     def update_setup(self, setup_id: int, name: str, priority, input_port: str,
-                      secondary_input_port: str = "default", play_port: str = None,
+                      play_port: str = None,
                       auto_connect: bool = False, extra_connections: Optional[List[Dict]] = None) -> Dict:
         priority = self._validate(name, priority, input_port, play_port)
         name = str(name).strip()
-        secondary_input_port = secondary_input_port or "default"
         extra_connections_json = json.dumps(extra_connections or [])
 
         with self._lock, self._connect() as conn:
@@ -181,10 +209,13 @@ class PortSetupManager:
             cur.execute("SELECT id FROM port_setups WHERE priority=? AND id!=?", (priority, setup_id))
             if cur.fetchone() is not None:
                 raise ValueError(f"Priority {priority} is already used by another setup")
+            # secondary_input_port is left at its stored value on purpose -
+            # deprecated, no longer accepted as a public parameter (see class
+            # docstring); only the one-time migration writes to it directly.
             cur.execute(
-                "UPDATE port_setups SET priority=?, name=?, input_port=?, secondary_input_port=?, "
+                "UPDATE port_setups SET priority=?, name=?, input_port=?, "
                 "play_port=?, auto_connect=?, extra_connections=? WHERE id=?",
-                (priority, name, input_port, secondary_input_port, play_port, int(bool(auto_connect)),
+                (priority, name, input_port, play_port, int(bool(auto_connect)),
                  extra_connections_json, setup_id)
             )
             conn.commit()

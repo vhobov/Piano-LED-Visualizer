@@ -114,7 +114,12 @@
 	<reverse>0</reverse>
 
 	<input_port>default</input_port>
+	<!-- Deprecated: superseded by the Setup system's extra_connections.
+	     Kept only so existing settings.xml files with this field don't fail
+	     to load; no code reads it except the one-time startup migration
+	     (lib/port_setup_migration.py), which converts it into a Setup. -->
 	<secondary_input_port>default</secondary_input_port>
+	<secondary_input_port_migrated>0</secondary_input_port_migrated>
 	<play_port>default</play_port>
 	<active_port_setup_id></active_port_setup_id>
 

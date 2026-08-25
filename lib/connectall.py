@@ -10,6 +10,22 @@ def connectall(usersettings=None):
     """
     Connect input and secondary input ports if they are both set and not 'default'.
     If usersettings is provided, use it. Otherwise, read settings from config file.
+
+    DEPRECATED (transition safety net, one release only): this unconditional
+    input<->secondary_input_port ALSA bridge is superseded by the Setup
+    system's extra_connections + apply_custom_connections(), which is what
+    MidiPorts.apply_setup()/_reapply_active_setup_extra_connections() actually
+    rely on now. This function is kept only so a user whose one-time
+    secondary_input_port -> Setup migration didn't run (device unplugged
+    during upgrade, a SQLite error, etc.) doesn't silently lose their bridge -
+    see lib/port_setup_migration.py and the architecture plan, section 2 step
+    6. It has its own independent Through/RtMidi client filter (the inline
+    check a few lines below, unrelated to _is_internal_client/allow_names
+    used by apply_custom_connections), so it does NOT cover "Midi Through"-
+    style virtual-thru bridges even as a fallback - that is a known,
+    documented gap in this safety net, not a bug. Remove this function's
+    body (and is_connected(), its UI-facing counterpart) no sooner than one
+    release after the migration has proven itself in the field.
     """
     # Get settings
     if usersettings is not None:
@@ -192,7 +208,7 @@ def _is_internal_client(client_id, client_name):
             or client_name == "rtpmidid")
 
 
-def _parse_client_ports_and_links(aconnect_output):
+def _parse_client_ports_and_links(aconnect_output, allow_names: set = None):
     """Parse `aconnect -l` output into (id_to_name, links), excluding internal
     ALSA clients entirely (see _is_internal_client) so neither their ports nor
     any connection touching them - as either endpoint - show up. Two passes:
@@ -201,13 +217,27 @@ def _parse_client_ports_and_links(aconnect_output):
     is still filtered correctly. id_to_name maps 'client:port' -> (client_name,
     port_name). links is a list of (source_id, destination_id) 'client:port'
     tuples for every live 'Connecting To:' edge between two non-internal
-    ports."""
+    ports.
+
+    allow_names, if given, is a per-call allowlist of client names that
+    should NOT be treated as internal even though _is_internal_client() would
+    otherwise exclude them (used by apply_custom_connections() so a
+    "Midi Through"/RtMidi-named endpoint that's explicitly part of the
+    connections being applied can actually be resolved and connected - see
+    apply_custom_connections' docstring). rtpmidid is never let through this
+    allowlist, regardless of its contents: the daemon auto-manages its own
+    ALSA subscription, and letting a caller "unhide" it here would let manual
+    connect/disconnect calls fight it. capture_custom_connections() always
+    calls this with allow_names=None, so the web UI's connection matrix is
+    unaffected."""
     lines = aconnect_output.splitlines()
+    allow_names = (allow_names or set()) - {"rtpmidid"}
 
     internal_client_ids = set()
     for line in lines:
         client_match = re.match(r"client (\d+):\s+'([^']+)'", line.strip())
-        if client_match and _is_internal_client(client_match.group(1), client_match.group(2)):
+        if client_match and _is_internal_client(client_match.group(1), client_match.group(2)) \
+                and client_match.group(2) not in allow_names:
             internal_client_ids.add(client_match.group(1))
 
     id_to_name = {}
@@ -298,14 +328,33 @@ def apply_custom_connections(connections, managed_pair=None):
     managed_pair, if given, is the (input_id, secondary_id) 'client:port' pair
     connectall() itself just bridged - it's left untouched by the cleanup pass
     even if it isn't part of `connections`, so this function never undoes the
-    primary input/secondary bridge."""
+    primary input/secondary bridge.
+
+    DEPRECATED: since the primary/secondary input model was replaced by the
+    Setup + extra_connections model, no caller in this codebase computes or
+    passes managed_pair anymore - the bridge it used to protect is now just
+    a regular extra_connections entry, protected by being part of
+    `connections` itself. Kept only so a caller from before that migration
+    doesn't crash; safe to remove once the deprecated connectall() bridge
+    (see its own docstring) is removed too.
+
+    Endpoints named in `connections` are allowed to resolve even if they'd
+    normally be filtered as an internal client (e.g. a "Midi Through"-style
+    virtual-thru port) - see _parse_client_ports_and_links' allow_names
+    parameter. This allowlist is derived solely from this call's own
+    `connections` argument and never lets rtpmidid through, no matter what;
+    it has no effect on capture_custom_connections(), which always parses
+    with allow_names=None."""
     try:
         output = subprocess.check_output(["aconnect", "-l"], text=True)
     except Exception as e:
         print(f"ERROR: Could not list ALSA ports to restore custom connections: {e}")
         return
 
-    id_to_name, live_links = _parse_client_ports_and_links(output)
+    allow_names = {c.get("source_client") for c in (connections or [])} | \
+                  {c.get("dest_client") for c in (connections or [])}
+    allow_names.discard(None)
+    id_to_name, live_links = _parse_client_ports_and_links(output, allow_names=allow_names)
 
     protected = set()
     if managed_pair:

@@ -73,24 +73,24 @@ class TestMidiPortsApplySetup(unittest.TestCase):
             os.remove(self.db_path)
 
     def test_apply_setup_opens_ports_and_persists_active_id(self):
-        setup = {"id": 7, "name": "Synthesia", "input_port": "Lenovo",
-                 "secondary_input_port": "Roland", "play_port": "Lenovo", "auto_connect": True}
+        setup = {"id": 7, "name": "Synthesia", "input_port": "Lenovo", "play_port": "Lenovo", "auto_connect": True}
 
         result = self.midiports.apply_setup(setup)
 
         self.assertTrue(result)
         self.mock_open_input.assert_called_with("Lenovo", callback=self.midiports.msg_callback)
         self.mock_open_output.assert_called_with("Lenovo")
-        self.assertEqual(self.usersettings.get_setting_value("secondary_input_port"), "Roland")
         self.assertEqual(self.usersettings.get_setting_value("active_port_setup_id"), "7")
-        self.mock_connectall.assert_called_once()
+        # apply_setup no longer triggers the deprecated unconditional
+        # connectall.connectall() bridge - only apply_custom_connections()
+        self.mock_connectall.assert_not_called()
+        self.mock_apply_custom_connections.assert_called_once_with([])
         # One combined LCD message, not one per changed port
         self.assertEqual(len(self.menu.messages), 1)
         self.assertEqual(self.menu.messages[0][2], "success")
 
     def test_apply_setup_skips_connectall_when_auto_connect_false(self):
-        setup = {"id": 3, "name": "Piano only", "input_port": "Roland",
-                 "secondary_input_port": "default", "play_port": "Roland", "auto_connect": False}
+        setup = {"id": 3, "name": "Piano only", "input_port": "Roland", "play_port": "Roland", "auto_connect": False}
 
         self.midiports.apply_setup(setup)
 
@@ -100,22 +100,27 @@ class TestMidiPortsApplySetup(unittest.TestCase):
     def test_apply_setup_restores_extra_connections_when_auto_connect_true(self):
         extra = [{"source_client": "Lenovo Tab P11", "source_port": "Lenovo Tab P11 MIDI 1",
                   "dest_client": "Roland Digital Piano", "dest_port": "Roland Digital Piano MIDI 1"}]
-        setup = {"id": 7, "name": "Synthesia", "input_port": "Lenovo",
-                 "secondary_input_port": "Roland", "play_port": "Lenovo", "auto_connect": True,
+        setup = {"id": 7, "name": "Synthesia", "input_port": "Lenovo", "play_port": "Lenovo", "auto_connect": True,
                  "extra_connections": extra}
 
         self.midiports.apply_setup(setup)
 
-        # input_port/secondary_input_port resolve unchanged here (mido's port
-        # list is mocked empty), so the connectall-managed pair is exactly
-        # ("Lenovo", "Roland") - it must be passed through so the cleanup
-        # pass in apply_custom_connections never undoes this bridge.
-        self.mock_apply_custom_connections.assert_called_once_with(extra, managed_pair=("Lenovo", "Roland"))
+        # No managed_pair concept anymore - extra_connections is applied as-is,
+        # the bridge is just a regular entry in the Setup's own connections.
+        self.mock_apply_custom_connections.assert_called_once_with(extra)
+
+    def test_apply_setup_does_not_write_secondary_input_port(self):
+        setup = {"id": 7, "name": "Synthesia", "input_port": "Lenovo", "play_port": "Lenovo", "auto_connect": True}
+
+        self.midiports.apply_setup(setup)
+
+        # secondary_input_port is deprecated - apply_setup must never write it,
+        # even though the XML field still exists for backward compatibility.
+        self.assertEqual(self.usersettings.get_setting_value("secondary_input_port"), "default")
 
     def test_apply_setup_shows_error_level_message_on_failure(self):
-        setup = {"id": 4, "name": "Synthesia", "input_port": "Roland",
-                 "secondary_input_port": "Lenovo", "play_port": "Roland", "auto_connect": True}
-        self.mock_connectall.side_effect = Exception("aconnect failed")
+        setup = {"id": 4, "name": "Synthesia", "input_port": "Roland", "play_port": "Roland", "auto_connect": True}
+        self.mock_apply_custom_connections.side_effect = Exception("aconnect failed")
 
         result = self.midiports.apply_setup(setup)
 
@@ -135,7 +140,7 @@ class TestMidiPortsApplySetup(unittest.TestCase):
         midiports_module.mido.get_output_names.return_value = [current_output]
 
         setup = {"id": 5, "name": "Synthesia", "input_port": stale_input,
-                 "secondary_input_port": "default", "play_port": stale_output, "auto_connect": False}
+                 "play_port": stale_output, "auto_connect": False}
 
         result = self.midiports.apply_setup(setup)
 
@@ -153,7 +158,7 @@ class TestMidiPortsApplySetup(unittest.TestCase):
         midiports_module.mido.open_input.side_effect = Exception("port not found")
 
         setup = {"id": 6, "name": "Synthesia", "input_port": "Roland Digital Piano:Roland Digital Piano MIDI 1 20:0",
-                 "secondary_input_port": "default", "play_port": "default", "auto_connect": False}
+                 "play_port": "default", "auto_connect": False}
 
         result = self.midiports.apply_setup(setup)
 
@@ -166,8 +171,8 @@ class TestMidiPortsApplySetup(unittest.TestCase):
         self.assertIsNone(self.midiports.cycle_port_setup(self.psm))
 
     def test_cycle_port_setup_advances_and_persists_across_calls(self):
-        self.psm.create_setup("A", 2, "Roland", "default", "Roland", False)
-        self.psm.create_setup("B", 9, "Lenovo", "Roland", "Lenovo", True)
+        self.psm.create_setup("A", 2, "Roland", "Roland", False)
+        self.psm.create_setup("B", 9, "Lenovo", "Lenovo", True)
 
         first = self.midiports.cycle_port_setup(self.psm)
         self.assertEqual(first["name"], "A")
@@ -183,28 +188,27 @@ class TestMidiPortsApplySetup(unittest.TestCase):
     def test_connectall_reapplies_active_setup_extra_connections(self):
         # Simulates hotplug reconnection (auto_reconnect_loop -> MidiPorts.
         # connectall()): the active Setup's custom wiring must be re-asserted
-        # too, not just the plain input/secondary bridge - otherwise whatever
-        # else grabbed the port in the meantime (e.g. rtpmidid auto-wiring
-        # itself to newly-appeared hardware) is left connected instead.
+        # too, not just the deprecated plain input/secondary bridge -
+        # otherwise whatever else grabbed the port in the meantime (e.g.
+        # rtpmidid auto-wiring itself to newly-appeared hardware) is left
+        # connected instead.
         extra = [{"source_client": "Roland Digital Piano", "source_port": "Roland Digital Piano MIDI 1",
                   "dest_client": "Lenovo Tab P11", "dest_port": "Lenovo Tab P11 MIDI 1"}]
-        setup = self.psm.create_setup("Synthesia", 1, "Lenovo", "Roland", "Lenovo", True,
-                                       extra_connections=extra)
+        setup = self.psm.create_setup("Synthesia", 1, "Lenovo", "Lenovo", True, extra_connections=extra)
         self.usersettings.change_setting_value("active_port_setup_id", setup["id"])
         self.usersettings.change_setting_value("input_port", "Lenovo")
-        self.usersettings.change_setting_value("secondary_input_port", "Roland")
         self.midiports.port_setup_manager = self.psm
 
         self.midiports.connectall()
 
-        self.mock_apply_custom_connections.assert_called_once_with(extra, managed_pair=("Lenovo", "Roland"))
+        self.mock_apply_custom_connections.assert_called_once_with(extra)
 
     def test_connectall_noop_without_port_setup_manager(self):
         self.midiports.connectall()
         self.mock_apply_custom_connections.assert_not_called()
 
     def test_connectall_noop_when_active_setup_auto_connect_false(self):
-        setup = self.psm.create_setup("Piano only", 1, "Roland", "default", "Roland", False)
+        setup = self.psm.create_setup("Piano only", 1, "Roland", "Roland", False)
         self.usersettings.change_setting_value("active_port_setup_id", setup["id"])
         self.midiports.port_setup_manager = self.psm
 

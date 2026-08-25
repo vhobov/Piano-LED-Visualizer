@@ -13,7 +13,7 @@
         </div>
         <div class="p-3 pt-0 space-y-3">
             <div class="flex flex-wrap -mx-3">
-                <div class="w-full md:w-2/5 px-3 md:mb-0">
+                <div class="w-full md:w-3/4 px-3 md:mb-0">
                     <label class="block text-xs font-semibold mb-2 text-gray-600 dark:text-gray-400" data-translate="active">
                         Active
                     </label>
@@ -29,7 +29,7 @@
                 </div>
             </div>
 
-                <div class="flex justify-center w-full h-10 md:w-1/5 px-3 mb-2 mt-4 md:mb-0">
+                <div class="flex justify-center w-full h-10 md:w-1/4 px-3 mb-2 mt-4 md:mb-0">
                     <button id="switch_ports"
                             class="mt-2 w-full h-10 outline-none glass-light hover:glass font-bold py-2 px-2 rounded-glass transition-smooth-fast inline-flex items-center justify-center">
                     <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 hidden md:block lg:block xl:block 2xl:block"
@@ -48,22 +48,6 @@
                     </svg>
                         <span data-translate="switch">Next Setup</span>
                     </button>
-                </div>
-
-                <div class="w-full md:w-2/5 px-3">
-                    <label class="block text-xs font-semibold mb-2 text-gray-600 dark:text-gray-400" data-translate="secondary">
-                        Secondary
-                    </label>
-                <div class="relative">
-                    <select id="secondary_input" class="h-10 block appearance-none w-full glass-light
-        py-2 px-2 pr-8 rounded-glass leading-tight transition-smooth-fast">
-                    </select>
-                    <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-gray-700 dark:text-gray-200">
-                        <svg class="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
-                            <path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/>
-                        </svg>
-                    </div>
-                    </div>
                 </div>
             </div>
         </div>
@@ -121,7 +105,7 @@
             </div>
 
             <div class="text-xs sm:text-sm text-gray-600 dark:text-gray-400 mb-3 md:mb-4" data-translate="port_setups_instructions">
-                Save the Active/Secondary/Playback ports above as a named setup. Give each setup a priority number - the bottom button on the device cycles through setups in ascending priority order.
+                Save the Active/Playback ports above as a named setup. Give each setup a priority number - the bottom button on the device cycles through setups in ascending priority order.
             </div>
 
             <div id="port-setups-list" class="space-y-2 mb-4">
@@ -156,19 +140,12 @@
                     </div>
                 </div>
 
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                         <label class="block text-xs font-semibold mb-2 text-gray-600 dark:text-gray-400" data-translate="active">
                             Active
                         </label>
                         <select id="port_setup_form_input" class="h-10 block appearance-none w-full glass-light
-        py-2 px-2 pr-8 rounded-glass leading-tight transition-smooth-fast"></select>
-                    </div>
-                    <div>
-                        <label class="block text-xs font-semibold mb-2 text-gray-600 dark:text-gray-400" data-translate="secondary">
-                            Secondary
-                        </label>
-                        <select id="port_setup_form_secondary" class="h-10 block appearance-none w-full glass-light
         py-2 px-2 pr-8 rounded-glass leading-tight transition-smooth-fast"></select>
                     </div>
                     <div>

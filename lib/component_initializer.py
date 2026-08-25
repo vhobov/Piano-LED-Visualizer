@@ -12,6 +12,7 @@ from lib.menulcd import MenuLCD
 from lib.midiports import MidiPorts
 from lib.platform import PlatformRasp, PlatformNull, Hotspot
 from lib.port_setup_manager import PortSetupManager
+from lib.port_setup_migration import migrate_secondary_input_port
 from lib.savemidi import SaveMIDI
 from lib.usersettings import UserSettings
 
@@ -35,6 +36,13 @@ class ComponentInitializer:
 
         # Port setups store (no dependencies, cheap SQLite init)
         self.port_setup_manager = PortSetupManager()
+
+        # One-time, idempotent migration of the deprecated secondary_input_port
+        # into Setup(s)' extra_connections. Must run here - after usersettings
+        # (Phase 1) and port_setup_manager are both ready, but strictly before
+        # Phase 2 constructs MidiPorts (which reads usersettings.input_port at
+        # __init__ time) - see architecture_decision_single_input.md section 1.5.
+        migrate_secondary_input_port(self.usersettings, self.port_setup_manager)
 
         # Phase 2: Initialize components that depend on UserSettings in parallel
         with ThreadPoolExecutor(max_workers=2) as executor:

@@ -341,9 +341,6 @@ def change_setting():
         app_state.usersettings.change_setting_value("input_port", value)
         app_state.midiports.change_port("inport", value)
 
-    if setting_name == "secondary_input_port":
-        app_state.usersettings.change_setting_value("secondary_input_port", value)
-
     if setting_name == "play_port":
         app_state.usersettings.change_setting_value("play_port", value)
         app_state.midiports.change_port("playport", value)
@@ -2127,11 +2124,9 @@ def get_ports():
     ports = mido.get_input_names()
     ports = list(dict.fromkeys(ports))
     response = {"ports_list": ports, "input_port": app_state.usersettings.get_setting_value("input_port"),
-                "secondary_input_port": app_state.usersettings.get_setting_value("secondary_input_port"),
                 "play_port": app_state.usersettings.get_setting_value("play_port"),
                 "connected_ports": str(subprocess.check_output(["aconnect", "-i", "-l"])),
-                "midi_logging": app_state.usersettings.get_setting_value("midi_logging"),
-                "currently_connected": connectall.is_connected(app_state.usersettings)}
+                "midi_logging": app_state.usersettings.get_setting_value("midi_logging")}
 
     return jsonify(response)
 
@@ -2139,18 +2134,14 @@ def get_ports():
 @webinterface.route('/api/next_port_setup', methods=['GET'])
 def next_port_setup():
     """Cycle to the next saved port setup in ascending priority order, mirroring
-    the physical KEY3 button. Falls back to the legacy Active/Secondary swap
-    when no setups are saved yet."""
+    the physical KEY3 button. Falls back to switching the active input to the
+    next available candidate port when no setups are saved yet."""
     applied = None
     if hasattr(app_state, 'port_setup_manager'):
         applied = app_state.midiports.cycle_port_setup(app_state.port_setup_manager)
 
     if applied is None:
-        active_input = app_state.usersettings.get_setting_value("input_port")
-        secondary_input = app_state.usersettings.get_setting_value("secondary_input_port")
-        app_state.midiports.change_port("inport", secondary_input)
-        app_state.usersettings.change_setting_value("secondary_input_port", active_input)
-        app_state.usersettings.change_setting_value("input_port", secondary_input)
+        app_state.midiports.switch_to_next_input()
 
     fastColorWipe(app_state.ledstrip.strip, True, app_state.ledsettings)
 
@@ -2338,7 +2329,6 @@ def _port_setup_payload(data):
         "name": data.get('name'),
         "priority": data.get('priority'),
         "input_port": data.get('input_port'),
-        "secondary_input_port": data.get('secondary_input_port', 'default'),
         "play_port": data.get('play_port'),
         "auto_connect": bool(data.get('auto_connect', False)),
         "extra_connections": connectall.capture_custom_connections(),

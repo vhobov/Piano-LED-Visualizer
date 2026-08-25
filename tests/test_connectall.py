@@ -186,6 +186,46 @@ class TestApplyCustomConnections(unittest.TestCase):
             self.assertNotEqual(call.args[0], ["aconnect", "-d", "20:0", "24:0"])
             self.assertNotEqual(call.args[0], ["aconnect", "-d", "24:0", "20:0"])
 
+    @patch.object(connectall.subprocess, "run")
+    @patch.object(connectall.subprocess, "check_output", return_value=ACONNECT_L_SAMPLE)
+    def test_midi_through_endpoint_actually_connects_via_allow_names(self, _mock_output, mock_run):
+        # "Midi Through" is normally filtered as an internal client - but when
+        # it's explicitly named as an endpoint of a connection being applied
+        # (the migrated-bridge use case), it must actually be resolved and
+        # connected, not silently skipped with a WARNING forever.
+        mock_run.return_value = MagicMock(returncode=0, stderr="")
+        connections = [{"source_client": "Roland Digital Piano", "source_port": "Roland Digital Piano MIDI 1",
+                        "dest_client": "Midi Through", "dest_port": "Midi Through Port-0"}]
+
+        connectall.apply_custom_connections(connections)
+
+        mock_run.assert_any_call(["aconnect", "20:0", "14:0"], capture_output=True, text=True)
+
+    @patch.object(connectall.subprocess, "check_output", return_value=ACONNECT_L_SAMPLE)
+    def test_midi_through_allowlist_does_not_leak_into_capture(self, _mock_output):
+        # apply_custom_connections' allow_names is per-call and must never
+        # affect capture_custom_connections(), which always parses with
+        # allow_names=None - "Midi Through" stays hidden from the web UI's
+        # auto-captured connection matrix regardless of what other Setups do.
+        conns = connectall.capture_custom_connections()
+        self.assertFalse(any(c["source_client"] == "Midi Through" or c["dest_client"] == "Midi Through"
+                              for c in conns))
+
+    @patch.object(connectall.subprocess, "run")
+    @patch.object(connectall.subprocess, "check_output", return_value=ACONNECT_L_SAMPLE)
+    def test_rtpmidid_never_resolvable_even_if_named_in_connections(self, _mock_output, mock_run):
+        # Fix #1 from critique v2: allow_names must NEVER include rtpmidid,
+        # even if it somehow appears as an endpoint of the connections being
+        # applied - the daemon manages its own ALSA subscription and manual
+        # intervention here is unsafe regardless of user intent.
+        mock_run.return_value = MagicMock(returncode=0, stderr="")
+        connections = [{"source_client": "rtpmidid", "source_port": "Network Export",
+                        "dest_client": "Lenovo Tab P11", "dest_port": "Lenovo Tab P11 MIDI 1"}]
+
+        connectall.apply_custom_connections(connections)
+
+        mock_run.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

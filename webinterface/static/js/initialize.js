@@ -528,9 +528,6 @@ function initialize_ports_settings() {
     document.getElementById('active_input').onchange = function () {
         change_setting("input_port", this.value)
     }
-    document.getElementById('secondary_input').onchange = function () {
-        change_setting("secondary_input_port", this.value)
-    }
     document.getElementById('playback_input').onchange = function () {
         change_setting("play_port", this.value)
     }

@@ -39,17 +39,13 @@ def _get_cached_output_names():
                 _cached_output_names = []
         return _cached_output_names.copy()
 
-def _compute_managed_pair(input_port, secondary_input_port):
-    """The (input_id, secondary_id) 'client:port' pair connectall() bridges,
-    so apply_custom_connections' cleanup pass never disconnects it. None when
-    there's nothing for connectall() to actually bridge."""
-    if not (input_port and secondary_input_port and input_port != "default"
-            and secondary_input_port != "default" and input_port != secondary_input_port):
-        return None
-    try:
-        return (input_port.split()[-1], secondary_input_port.split()[-1])
-    except Exception:
-        return None
+def _is_candidate_input_port(name):
+    """True for an ALSA MIDI input name that's plausibly a real user-facing
+    device, not a virtual/system port mido or the kernel itself exposes.
+    Shared by find_and_set_input()'s fallback scan and switch_to_next_input()
+    so both code paths agree on what counts as "switchable"."""
+    return ("Through" not in name and "RPi" not in name
+            and "RtMidi" not in name and "USB-USB" not in name)
 
 
 def _refresh_port_cache():
@@ -149,7 +145,7 @@ class MidiPorts:
             
             # If preferred device not found, try any non-generic port
             for pname in names:
-                if "Through" not in pname and "RPi" not in pname and "RtMidi" not in pname and "USB-USB" not in pname:
+                if _is_candidate_input_port(pname):
                     try:
                         self.inport = mido.open_input(pname, callback=self.msg_callback)
                         self.usersettings.change_setting_value("input_port", pname)
@@ -159,6 +155,34 @@ class MidiPorts:
                         logger.info("Failed to open input '{}' : {}".format(pname, e))
         except Exception as e:
             logger.info("No input port found: {}".format(e))
+
+    def switch_to_next_input(self):
+        """Switch the single open mido input to the next candidate port (same
+        suitability filter as find_and_set_input(), via the shared
+        _is_candidate_input_port predicate), wrapping around. Returns the new
+        port name, or None if no suitable candidate exists (current port, if
+        any, is left untouched). Always notifies via the LCD, matching
+        change_port()'s default and today's legacy swap/next_port_setup UX.
+        This is the non-persisted fallback action used when no Setup exists
+        yet (physical KEY3 / web "Next Setup") - it never reads or writes
+        secondary_input_port."""
+        _refresh_port_cache()
+        candidates = [n for n in _get_cached_input_names() if _is_candidate_input_port(n)]
+        if not candidates:
+            if self.menu:
+                self.menu.render_message("No other input", "port found", 1500, level="error")
+                self.menu.show()
+            return None
+
+        current = self.usersettings.get_setting_value("input_port")
+        try:
+            idx = candidates.index(current)
+            next_name = candidates[(idx + 1) % len(candidates)]
+        except ValueError:
+            next_name = candidates[0]
+
+        self.change_port("inport", next_name)
+        return next_name
 
     def find_and_set_output(self):
         """Find and set an available output port, preferring configured device names."""
@@ -288,7 +312,13 @@ class MidiPorts:
         return saved_name
 
     def connectall(self):
-        """Reconnect mido ports and then manage aconnect connections."""
+        """Reconnect mido ports and then manage aconnect connections.
+
+        connectall.connectall() (the module-level function, not this method)
+        is a deprecated transition safety net - see its docstring - kept only
+        until the one-time secondary_input_port -> Setup migration
+        (lib/port_setup_migration.py) has proven itself in the field for a
+        release."""
         # Reconnect the input and playports on a connectall
         self.reconnect_ports()
         # Now connect all the remaining ports
@@ -312,10 +342,7 @@ class MidiPorts:
         if not setup or not setup.get("auto_connect"):
             return
 
-        input_port = self.usersettings.get_setting_value("input_port")
-        secondary_input_port = self.usersettings.get_setting_value("secondary_input_port")
-        managed_pair = _compute_managed_pair(input_port, secondary_input_port)
-        connectall.apply_custom_connections(setup.get("extra_connections") or [], managed_pair=managed_pair)
+        connectall.apply_custom_connections(setup.get("extra_connections") or [])
 
     def add_instance(self, menu):
         self.menu = menu
@@ -343,13 +370,11 @@ class MidiPorts:
                 self.menu.show()
 
     def apply_setup(self, setup):
-        """Apply a saved port setup dict ({id, name, input_port,
-        secondary_input_port, play_port, auto_connect, extra_connections}):
-        opens the input/playback ports, records the secondary input, optionally
-        re-links input+secondary two-way over ALSA plus any manually-drawn
-        extra_connections from the raw connection matrix, and remembers this as
-        the active setup so button cycling and restarts pick up where they left
-        off. Returns True/False."""
+        """Apply a saved port setup dict ({id, name, input_port, play_port,
+        auto_connect, extra_connections}): opens the input/playback ports,
+        optionally restores any manually-drawn extra_connections from the raw
+        connection matrix, and remembers this as the active setup so button
+        cycling and restarts pick up where they left off. Returns True/False."""
         name = setup.get("name") or "Setup"
         try:
             _refresh_port_cache()
@@ -364,14 +389,8 @@ class MidiPorts:
             if play_port and play_port != "default":
                 self.change_port("playport", play_port, notify=False)
 
-            secondary_input_port = self._resolve_port_name(setup.get("secondary_input_port"), current_inputs)
-            if secondary_input_port:
-                self.usersettings.change_setting_value("secondary_input_port", secondary_input_port)
-
             if setup.get("auto_connect"):
-                connectall.connectall(self.usersettings)
-                managed_pair = _compute_managed_pair(input_port, secondary_input_port)
-                connectall.apply_custom_connections(setup.get("extra_connections") or [], managed_pair=managed_pair)
+                connectall.apply_custom_connections(setup.get("extra_connections") or [])
 
             if setup.get("id") is not None:
                 self.usersettings.change_setting_value("active_port_setup_id", setup["id"])
@@ -584,43 +603,69 @@ class MidiPorts:
             self.midi_monitor_thread.join(timeout=1)
         logger.info("MIDI device monitor stopped")
     
+    def _get_watched_device_names(self):
+        """Names to watch for hotplug restoration in auto_reconnect_loop():
+        the configured input_port's descriptive name, plus every
+        source_client/dest_client named in the active Setup's
+        extra_connections (only when that Setup has auto_connect on) - i.e.
+        the full, arbitrary set of devices a Setup's custom ALSA wiring can
+        depend on, not just a hardcoded input/secondary pair."""
+        watched_names = set()
+
+        input_port = self.usersettings.get_setting_value("input_port")
+        if input_port and input_port != "default":
+            descriptive = self._extract_descriptive_port_name(input_port)
+            if descriptive:
+                watched_names.add(descriptive)
+
+        port_setup_manager = getattr(self, "port_setup_manager", None)
+        if port_setup_manager:
+            try:
+                setup = port_setup_manager.get_setup(int(self.usersettings.get_setting_value("active_port_setup_id")))
+            except (TypeError, ValueError):
+                setup = None
+            if setup and setup.get("auto_connect"):
+                for conn in setup.get("extra_connections") or []:
+                    source_client = conn.get("source_client")
+                    dest_client = conn.get("dest_client")
+                    if source_client:
+                        watched_names.add(source_client)
+                    if dest_client:
+                        watched_names.add(dest_client)
+
+        return watched_names
+
     def auto_reconnect_loop(self):
         """
-        Monitor input_port and secondary_input_port by name.
-        When either port is restored (absent -> present), call connectall() to restore the connection.
+        Monitor the configured input_port plus every device named in the
+        active Setup's extra_connections (see _get_watched_device_names()).
+        When any watched device transitions from absent -> present, call
+        connectall() to restore its connection(s).
         """
-        last_input_present = None  # None indicates first run
-        last_secondary_present = None
-        
+        last_presence = {}  # descriptive/client name -> bool; absent on first sighting
+
         while self.monitor_running:
             try:
                 # Refresh cache periodically in background
                 _refresh_port_cache()
                 input_names = _get_cached_input_names()
 
-                # Get configured ports
-                input_port = self.usersettings.get_setting_value("input_port")
-                secondary_input_port = self.usersettings.get_setting_value("secondary_input_port")
-                
-                # Extract descriptive port names (without client:port ID)
-                input_descriptive_name = self._extract_descriptive_port_name(input_port) if input_port and input_port != "default" else None
-                secondary_descriptive_name = self._extract_descriptive_port_name(secondary_input_port) if secondary_input_port and secondary_input_port != "default" else None
+                watched_names = self._get_watched_device_names()
 
-                # Check if ports are present by matching descriptive names
-                input_present = False
-                if input_descriptive_name:
-                    input_present = any(input_descriptive_name in n for n in input_names)
-                
-                secondary_present = False
-                if secondary_descriptive_name:
-                    secondary_present = any(secondary_descriptive_name in n for n in input_names)
+                # extra_connections stores full ALSA client names (from
+                # aconnect -l via _parse_client_ports_and_links), while
+                # input_port stores mido's "client_name:port_name client:port"
+                # strings - different formats, but the client name is always
+                # a prefix of the mido string, so a substring check works for
+                # both without needing to know which kind of name it is.
+                restored = False
+                for name in watched_names:
+                    present = any(name in n for n in input_names)
+                    if present and last_presence.get(name) is False:
+                        restored = True
+                    last_presence[name] = present
 
-                # If either port transitions from absent -> present, call connectall()
-                # Skip on first run (when last_*_present is None) to avoid false triggers
-                input_restored = input_present and (last_input_present is False)
-                secondary_restored = secondary_present and (last_secondary_present is False)
-                
-                if input_restored or secondary_restored:
+                if restored:
                     logger.info("MIDI port restored. Triggering connectall()")
                     try:
                         self.connectall()
@@ -628,8 +673,6 @@ class MidiPorts:
                     except Exception as e:
                         logger.info("connectall() raised: {}".format(e))
 
-                last_input_present = input_present
-                last_secondary_present = secondary_present
                 # USB hotplug detection doesn't need sub-second latency; a
                 # long interval meaningfully cuts continuous ALSA enumeration
                 # overhead over a 24/7 uptime (see AUTO_RECONNECT_POLL_SECONDS)

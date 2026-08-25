@@ -30,64 +30,66 @@ class TestPortSetupManager(unittest.TestCase):
         self.assertEqual(mode.lower(), "wal")
 
     def test_01_create_and_list_ordered_by_priority(self):
-        self.psm.create_setup("Synthesia", 9, "Lenovo", "Roland", "Lenovo", True)
-        self.psm.create_setup("Piano only", 2, "Roland", "default", "Roland", False)
-        self.psm.create_setup("PC recording", 4, "PC", "default", "PC", False)
+        self.psm.create_setup("Synthesia", 9, "Lenovo", "Lenovo", True)
+        self.psm.create_setup("Piano only", 2, "Roland", "Roland", False)
+        self.psm.create_setup("PC recording", 4, "PC", "PC", False)
 
         setups = self.psm.list_setups()
         self.assertEqual([s["priority"] for s in setups], [2, 4, 9])
         self.assertEqual([s["name"] for s in setups], ["Piano only", "PC recording", "Synthesia"])
+        self.assertNotIn("secondary_input_port", setups[0])
 
     def test_02_get_setup(self):
-        created = self.psm.create_setup("Synthesia", 1, "Lenovo", "Roland", "Lenovo", True)
+        created = self.psm.create_setup("Synthesia", 1, "Lenovo", "Lenovo", True)
         fetched = self.psm.get_setup(created["id"])
         self.assertEqual(fetched["name"], "Synthesia")
         self.assertTrue(fetched["auto_connect"])
+        self.assertNotIn("secondary_input_port", fetched)
         self.assertIsNone(self.psm.get_setup(9999))
 
     def test_03_duplicate_priority_rejected_on_create(self):
-        self.psm.create_setup("Setup A", 5, "Roland", "default", "Roland", False)
+        self.psm.create_setup("Setup A", 5, "Roland", "Roland", False)
         with self.assertRaises(ValueError):
-            self.psm.create_setup("Setup B", 5, "Lenovo", "default", "Lenovo", False)
+            self.psm.create_setup("Setup B", 5, "Lenovo", "Lenovo", False)
 
     def test_04_duplicate_priority_rejected_on_update(self):
-        a = self.psm.create_setup("Setup A", 5, "Roland", "default", "Roland", False)
-        b = self.psm.create_setup("Setup B", 6, "Lenovo", "default", "Lenovo", False)
+        a = self.psm.create_setup("Setup A", 5, "Roland", "Roland", False)
+        b = self.psm.create_setup("Setup B", 6, "Lenovo", "Lenovo", False)
         with self.assertRaises(ValueError):
-            self.psm.update_setup(b["id"], "Setup B", 5, "Lenovo", "default", "Lenovo", False)
+            self.psm.update_setup(b["id"], "Setup B", 5, "Lenovo", "Lenovo", False)
         # Updating a setup to keep its own priority must not raise
-        updated = self.psm.update_setup(a["id"], "Setup A renamed", 5, "Roland", "default", "Roland", False)
+        updated = self.psm.update_setup(a["id"], "Setup A renamed", 5, "Roland", "Roland", False)
         self.assertEqual(updated["name"], "Setup A renamed")
 
     def test_05_delete_setup(self):
-        created = self.psm.create_setup("Setup A", 1, "Roland", "default", "Roland", False)
+        created = self.psm.create_setup("Setup A", 1, "Roland", "Roland", False)
         self.assertTrue(self.psm.delete_setup(created["id"]))
         self.assertIsNone(self.psm.get_setup(created["id"]))
         self.assertFalse(self.psm.delete_setup(created["id"]))
 
     def test_06_validation_errors(self):
         with self.assertRaises(ValueError):
-            self.psm.create_setup("", 1, "Roland", "default", "Roland", False)
+            self.psm.create_setup("", 1, "Roland", "Roland", False)
         with self.assertRaises(ValueError):
-            self.psm.create_setup("Setup", "not-an-int", "Roland", "default", "Roland", False)
+            self.psm.create_setup("Setup", "not-an-int", "Roland", "Roland", False)
         with self.assertRaises(ValueError):
-            self.psm.create_setup("Setup", 1, "", "default", "Roland", False)
+            self.psm.create_setup("Setup", 1, "", "Roland", False)
         with self.assertRaises(ValueError):
-            self.psm.create_setup("Setup", 1, "Roland", "default", "", False)
+            self.psm.create_setup("Setup", 1, "Roland", "", False)
 
     def test_07_extra_connections_defaults_to_empty_list(self):
-        created = self.psm.create_setup("Setup A", 1, "Roland", "default", "Roland", False)
+        created = self.psm.create_setup("Setup A", 1, "Roland", "Roland", False)
         self.assertEqual(created["extra_connections"], [])
 
     def test_08_extra_connections_roundtrip_on_create_and_update(self):
         conns = [{"source_client": "Lenovo Tab P11", "source_port": "Lenovo Tab P11 MIDI 1",
                   "dest_client": "Roland Digital Piano", "dest_port": "Roland Digital Piano MIDI 1"}]
-        created = self.psm.create_setup("Setup A", 1, "Roland", "default", "Roland", False,
+        created = self.psm.create_setup("Setup A", 1, "Roland", "Roland", False,
                                          extra_connections=conns)
         self.assertEqual(created["extra_connections"], conns)
         self.assertEqual(self.psm.get_setup(created["id"])["extra_connections"], conns)
 
-        updated = self.psm.update_setup(created["id"], "Setup A", 1, "Roland", "default", "Roland", False,
+        updated = self.psm.update_setup(created["id"], "Setup A", 1, "Roland", "Roland", False,
                                          extra_connections=[])
         self.assertEqual(updated["extra_connections"], [])
 
@@ -120,6 +122,20 @@ class TestPortSetupManager(unittest.TestCase):
         setups = migrated.list_setups()
         self.assertEqual(len(setups), 1)
         self.assertEqual(setups[0]["extra_connections"], [])
+
+    def test_10_legacy_secondary_input_port_column_survives_but_is_hidden(self):
+        # The deprecated column stays in the schema (no DROP COLUMN) so old
+        # DB files keep working, but list_setups()/get_setup() never surface
+        # it anymore - only the internal migration helper does.
+        created = self.psm.create_setup("Setup A", 1, "Roland", "Roland", False)
+        with self.psm._connect() as conn:
+            conn.execute("UPDATE port_setups SET secondary_input_port=? WHERE id=?",
+                         ("Lenovo", created["id"]))
+            conn.commit()
+
+        self.assertNotIn("secondary_input_port", self.psm.get_setup(created["id"]))
+        legacy = self.psm._list_setups_with_legacy_secondary()
+        self.assertEqual(legacy[0]["secondary_input_port"], "Lenovo")
 
 
 class TestGetNextSetup(unittest.TestCase):

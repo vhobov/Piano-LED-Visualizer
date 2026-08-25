@@ -780,12 +780,12 @@ function render_port_setups() {
 
         const info = document.createElement('div');
         info.className = 'flex-1 min-w-[200px]';
-        const portsTitle = `${setup.input_port} / ${setup.secondary_input_port} / ${setup.play_port}`;
+        const portsTitle = `${setup.input_port} / ${setup.play_port}`;
         info.innerHTML = `
             ${activeBadge}<span class="font-semibold text-sm">${escape_html(setup.name)}</span>
             <span class="text-xs text-gray-500 dark:text-gray-400 ml-2">#${setup.priority}</span>
             <div class="text-xs text-gray-600 dark:text-gray-400 mt-1" title="${escape_html(portsTitle)}">
-                ${escape_html(format_port_display_name(setup.input_port))} / ${escape_html(format_port_display_name(setup.secondary_input_port))} / ${escape_html(format_port_display_name(setup.play_port))}
+                ${escape_html(format_port_display_name(setup.input_port))} / ${escape_html(format_port_display_name(setup.play_port))}
                 ${setup.auto_connect ? ' &middot; 🔗' : ''}
                 ${setup.extra_connections && setup.extra_connections.length ? ` &middot; +${setup.extra_connections.length} ${translate('extra_connections_badge')}` : ''}
             </div>
@@ -809,7 +809,6 @@ function populate_port_setup_form_selects(selected) {
     selected = selected || {};
     const sourceSelects = {
         port_setup_form_input: document.getElementById('active_input'),
-        port_setup_form_secondary: document.getElementById('secondary_input'),
         port_setup_form_playback: document.getElementById('playback_input')
     };
 
@@ -829,9 +828,6 @@ function populate_port_setup_form_selects(selected) {
     if (selected.input_port && document.getElementById('port_setup_form_input')) {
         document.getElementById('port_setup_form_input').value = selected.input_port;
     }
-    if (selected.secondary_input_port && document.getElementById('port_setup_form_secondary')) {
-        document.getElementById('port_setup_form_secondary').value = selected.secondary_input_port;
-    }
     if (selected.play_port && document.getElementById('port_setup_form_playback')) {
         document.getElementById('port_setup_form_playback').value = selected.play_port;
     }
@@ -849,15 +845,16 @@ function open_port_setup_form(setupId) {
             ? Math.max(...portSetupsState.setups.map(s => s.priority)) + 1
             : 1;
         document.getElementById('port_setup_form_priority').value = nextPriority;
-        document.getElementById('port_setup_form_auto_connect').checked =
-            !!(window.lastPortsResponse && window.lastPortsResponse.currently_connected);
+        // Default to checked: this form saves the ports you're currently
+        // using, so auto-reconnecting them is almost always what's wanted.
+        // (Used to prefill from the /api/get_ports "currently_connected"
+        // field, which was removed together with secondary_input_port.)
+        document.getElementById('port_setup_form_auto_connect').checked = true;
 
         const activeInput = document.getElementById('active_input');
-        const secondaryInput = document.getElementById('secondary_input');
         const playbackInput = document.getElementById('playback_input');
         populate_port_setup_form_selects({
             input_port: activeInput ? activeInput.value : '',
-            secondary_input_port: secondaryInput ? secondaryInput.value : '',
             play_port: playbackInput ? playbackInput.value : ''
         });
     } else {
@@ -885,7 +882,6 @@ function submit_port_setup_form() {
         name: document.getElementById('port_setup_form_name').value.trim(),
         priority: parseInt(document.getElementById('port_setup_form_priority').value, 10),
         input_port: document.getElementById('port_setup_form_input').value,
-        secondary_input_port: document.getElementById('port_setup_form_secondary').value,
         play_port: document.getElementById('port_setup_form_playback').value,
         auto_connect: document.getElementById('port_setup_form_auto_connect').checked
     };

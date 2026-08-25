@@ -92,12 +92,9 @@ class GPIOHandler:
             else:
                 applied = self.midiports.cycle_port_setup(self.port_setup_manager)
                 if applied is None:
-                    # No saved setups yet: keep the legacy 2-way input/secondary swap
-                    active_input = self.usersettings.get_setting_value("input_port")
-                    secondary_input = self.usersettings.get_setting_value("secondary_input_port")
-                    self.midiports.change_port("inport", secondary_input)
-                    self.usersettings.change_setting_value("secondary_input_port", active_input)
-                    self.usersettings.change_setting_value("input_port", secondary_input)
+                    # No saved setups yet: switch to the next available input
+                    # port instead (no persisted "secondary" field anymore).
+                    self.midiports.switch_to_next_input()
                 fastColorWipe(self.ledstrip.strip, True, self.ledsettings)
             while GPIO.input(self.KEY3) == 0:
                 time.sleep(0.01)
